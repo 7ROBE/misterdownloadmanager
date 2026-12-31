@@ -571,6 +571,8 @@ pub struct Settings {
     pub dns_nextdns_id: String,
     /// When the chosen DNS can't be reached, ask the system's (off: strict).
     pub dns_fallback: bool,
+    /// Options → Connection → Nexus CDN multi-edge routing (native, no external proxy).
+    pub nexus: mdm_engine::NexusConfig,
     /// Options → Proxy / Socks → Network adapter (#35): every connection goes through this
     /// adapter (its name as the system shows it, or one of its addresses), or none at all; ""
     /// lets the system choose.
@@ -1055,6 +1057,7 @@ impl Default for Settings {
             dns_doh_url: String::new(),
             dns_nextdns_id: String::new(),
             dns_fallback: false,
+            nexus: mdm_engine::NexusConfig::default(),
             net_adapter: String::new(),
             ftp_passive: true,
             site_logins: Vec::new(),
@@ -1756,9 +1759,17 @@ impl Settings {
 
     /// Connections for a download from `url`: the first server exception that names it
     /// (Options → Connection, a site rule's number among them: `*` for any text, the first
-    /// match winning), else the default; never more than `connection_limit` (a
-    /// hand-edited file can hold anything).
+    /// match winning), else Nexus multi-edge's connection count when enabled for this host,
+    /// else the default; never more than `connection_limit` (a hand-edited file can hold
+    /// anything).
     pub fn connections_for(&self, url: &url::Url) -> u32 {
+        if self.nexus.matches_url(url) {
+            return self
+                .site_settings(url)
+                .connections
+                .unwrap_or_else(|| self.nexus.clamped_connections())
+                .clamp(1, mdm_engine::download::MAX_CONNECTIONS_UNLOCKED);
+        }
         self.site_settings(url)
             .connections
             .unwrap_or(self.max_connections)
@@ -2203,6 +2214,7 @@ impl Settings {
                 rules: self.site_rules.clone(),
                 exceptions: self.conn_exceptions.clone(),
             },
+            nexus: self.nexus.clone(),
         }
     }
 }

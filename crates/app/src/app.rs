@@ -7375,6 +7375,7 @@ impl App {
             // (`apply_own`). The network adapter holds it either way.
             proxy: self.settings.download_proxy(url, context),
             dns: self.settings.dns(),
+            nexus: self.settings.nexus.clone(),
             route: self.route.clone(),
             // Through a debrid account when one takes this host (#44).
             unlocker: self.debrid_route().unlocker(url, direct),

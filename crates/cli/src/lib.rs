@@ -1052,6 +1052,8 @@ pub struct Net {
     /// as the app does, where the command line doesn't say otherwise; a rule's proxy (#1960)
     /// for downloads and the helpers' runs, unless the command gives its own `--proxy`.
     pub sites: SiteRules,
+    /// Options → Connection → Nexus CDN multi-edge routing.
+    pub nexus: mdm_engine::NexusConfig,
 }
 
 /// Torrent settings → Network (#40) for `torrent-info` and `torrent-get`'s session, as the app's
@@ -1120,6 +1122,7 @@ struct Conn {
     public_trackers: Option<PublicTrackers>,
     extra_trackers: Vec<String>,
     sites: SiteRules,
+    nexus: mdm_engine::NexusConfig,
 }
 
 static CONN: std::sync::RwLock<Option<Conn>> = std::sync::RwLock::new(None);
@@ -1184,6 +1187,7 @@ impl Conn {
             public_trackers: net.public_trackers.clone(),
             extra_trackers: net.extra_trackers.clone(),
             sites,
+            nexus: net.nexus.clone(),
         }
     }
 
@@ -1453,6 +1457,7 @@ async fn run(cmd: Cmd, json: bool, accounts: Option<&dyn Accounts>) -> anyhow::R
                 ..opts(Options::default().max_connections)
             };
             let opts = with_site_rules(&conn().sites, &url, connections, &headers, opts);
+            let opts = with_nexus(&conn().nexus, &url, connections, opts);
             let opts = through_account(accounts, &url, direct, opts, json).await?;
             let req = Request { url, headers, dest };
             watch(Download::start(req, opts), json).await
@@ -3086,6 +3091,21 @@ fn with_site_rules(
     opts
 }
 
+fn with_nexus(
+    nexus: &mdm_engine::NexusConfig,
+    url: &url::Url,
+    given: Option<u32>,
+    mut opts: Options,
+) -> Options {
+    if nexus.matches_url(url) {
+        if given.is_none() {
+            opts.max_connections = nexus.clamped_connections();
+        }
+        opts.nexus = nexus.clone();
+    }
+    opts
+}
+
 fn opts(connections: u32) -> Options {
     Options {
         max_connections: connections,
@@ -3973,6 +3993,7 @@ mod tests {
             public_trackers: None,
             extra_trackers: vec!["https://extra.example/announce".into()],
             sites: SiteRules::default(),
+            nexus: mdm_engine::NexusConfig::default(),
         };
         let cmd = |args: &[&str]| {
             Cli::try_parse_from(std::iter::once(NAME).chain(args.iter().copied()))

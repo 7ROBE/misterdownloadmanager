@@ -400,7 +400,8 @@ mod imp {
                 route,
                 Some(opts.connect_timeout),
             )
-            .kept_to(&opts.family))));
+            .kept_to(&opts.family)
+            .with_nexus(&opts.nexus))));
         b = match proxy {
             Some(p) => b.proxy(p),
             None => b.no_proxy(),

@@ -861,6 +861,18 @@ pub const NAMES: &[(&str, &str, How)] = &[
         How::Plain,
     ),
     (
+        "nexus",
+        crate::i18n::mark("Nexus multi-edge"),
+        How::Fields(&[
+            ("enabled", crate::i18n::mark("Enable"), How::Plain),
+            ("auto_discover", crate::i18n::mark("Auto-discover edges"), How::Plain),
+            ("connections", crate::i18n::mark("Connections"), How::Unit(Unit::Count, None)),
+            ("refresh_minutes", crate::i18n::mark("Refresh every"), How::Unit(Unit::Minutes, Some(crate::i18n::mark("Off")))),
+            ("host", crate::i18n::mark("Host"), How::Plain),
+            ("extra_ips", crate::i18n::mark("Extra edge IPs"), How::Plain),
+        ]),
+    ),
+    (
         "net_adapter",
         // i18n: Import settings: Options → Connection: the network adapter downloads go through
         crate::i18n::mark("Network adapter"),

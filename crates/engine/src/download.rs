@@ -179,6 +179,9 @@ pub struct Options {
     pub verify_overlap: u64,
     /// Fixed addresses for host names, like hosts-file entries (tests).
     pub hosts: Vec<(String, Vec<std::net::IpAddr>)>,
+    /// Native Nexus CDN multi-edge routing (`crate::nexus`): rotates live edge IPs
+    /// across connections for the matching host without an external proxy.
+    pub nexus: crate::nexus::NexusConfig,
     /// Hosts this download asks over one IP family only (IPv4 when true): they refused it with
     /// 403 over the other one (#1660, a link signed for one family's address). The download's
     /// own: every client it makes follows it, and no other download does. Set by the engine.
@@ -359,6 +362,7 @@ impl Default for Options {
             speed_limit: None,
             verify_overlap: 64,
             hosts: Vec::new(),
+            nexus: crate::nexus::NexusConfig::default(),
             family: Vec::new(),
             dns: Default::default(),
             route: Default::default(),
@@ -3675,7 +3679,8 @@ fn client_with(
                 route,
                 Some(opts.connect_timeout),
             )
-            .kept_to(&opts.family),
+            .kept_to(&opts.family)
+            .with_nexus(&opts.nexus),
         ))
         .http1_only()
         // Its bytes, as `header_value` takes them.

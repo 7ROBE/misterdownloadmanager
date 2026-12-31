@@ -593,6 +593,8 @@ pub(crate) struct Resolver {
     /// Hosts handed on with their addresses of one IP family only (IPv4 when true): this
     /// client's download was refused by them over the other one (#1660, `Options::family`).
     family: HashMap<String, bool>,
+    /// Native Nexus CDN multi-edge routing (`Options::nexus`).
+    nexus: Option<crate::nexus::NexusConfig>,
 }
 
 struct Chosen {
@@ -627,7 +629,14 @@ impl Resolver {
             }),
             limit: connect_timeout.map(lookup_limit),
             family: HashMap::new(),
+            nexus: None,
         }
+    }
+
+    /// Enable native Nexus CDN multi-edge rotation when `cfg.enabled` is true.
+    pub(crate) fn with_nexus(mut self, cfg: &crate::nexus::NexusConfig) -> Self {
+        self.nexus = cfg.enabled.then(|| cfg.clone());
+        self
     }
 
     /// This resolver, handing on only the addresses of one IP family for the hosts in `family`
@@ -646,6 +655,7 @@ impl Resolve for Resolver {
         let host = name.as_str().to_ascii_lowercase();
         let fixed = self.hosts.get(&host).cloned();
         let kept = self.family.get(&host).copied();
+        let nexus = self.nexus.clone().filter(|c| c.matches_host(&host));
         let port = self.port;
         let dns = self.dns.clone();
         let limit = self.limit;
@@ -658,6 +668,17 @@ impl Resolve for Resolver {
                         label: label.clone(),
                     }))
                         as Box<dyn std::error::Error + Send + Sync>);
+                }
+                if let Some(cfg) = nexus {
+                    let pool = crate::nexus::shared_pool();
+                    pool.maybe_refresh(&cfg, &dns.route);
+                    let ips = pool.next_order(&cfg);
+                    found().lock().unwrap().insert(host.clone(), ips.clone());
+                    let ips = of_family(kept, reachable(ips, &dns.route)?);
+                    // Intentionally skip `reachable_first` so each connection tries a
+                    // distinct rotated edge IP first instead of collapsing onto one winner.
+                    let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+                    return Ok(addrs);
                 }
                 let by_system = dns.choice.is_system() || local_name(&host);
                 let lookup = async {

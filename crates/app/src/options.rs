@@ -96,6 +96,8 @@ enum Sub {
     Addresses(String),
     /// Connection → DNS → Settings...: how the DNS is asked, its servers, a test.
     Dns(DnsEdit),
+    /// Connection → Nexus multi-edge...: native multi-edge CDN routing & live probe.
+    Nexus(NexusEdit),
     /// Accounts → Add...: the service, a pasted token, and the sign-in running (#44).
     Account(AccountEdit),
     /// Remote → Pair a device...: the code shown, until a device pairs or it is closed.
@@ -288,6 +290,70 @@ impl DnsEdit {
         s.dns_doh_url = self.doh_url.trim().to_owned();
         s.dns_nextdns_id = self.nextdns_id.trim().to_lowercase();
         s.dns_fallback = self.fallback;
+    }
+}
+
+type NexusProbe = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<(std::net::IpAddr, u64)>, String>>>>;
+
+#[derive(Clone)]
+struct NexusEdit {
+    enabled: bool,
+    auto_discover: bool,
+    connections: String,
+    refresh_minutes: String,
+    host: String,
+    extra_ips: String,
+    error: Option<String>,
+    probe: Option<NexusProbe>,
+}
+
+impl NexusEdit {
+    fn from(s: &Settings) -> Self {
+        NexusEdit {
+            enabled: s.nexus.enabled,
+            auto_discover: s.nexus.auto_discover,
+            connections: s.nexus.connections.to_string(),
+            refresh_minutes: s.nexus.refresh_minutes.to_string(),
+            host: s.nexus.host.clone(),
+            extra_ips: s.nexus.extra_ips.join(", "),
+            error: None,
+            probe: None,
+        }
+    }
+
+    fn build(&self) -> Result<mdm_engine::NexusConfig, String> {
+        let connections = self
+            .connections
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| (1..=mdm_engine::download::MAX_CONNECTIONS_UNLOCKED).contains(&n))
+            .ok_or_else(|| "Connections must be a number from 1 to 128".to_owned())?;
+        let refresh_minutes = self
+            .refresh_minutes
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Refresh minutes must be a whole number (0 = off)".to_owned())?;
+        let extra_ips = mdm_engine::nexus::parse_extra_ips(&self.extra_ips)
+            .map_err(|bad| format!("Invalid edge IP: {bad}"))?;
+        let host = self.host.trim();
+        Ok(mdm_engine::NexusConfig {
+            enabled: self.enabled,
+            auto_discover: self.auto_discover,
+            connections,
+            refresh_minutes,
+            host: if host.is_empty() {
+                mdm_engine::nexus::TARGET_HOST.to_owned()
+            } else {
+                host.to_owned()
+            },
+            extra_ips,
+        })
+    }
+
+    fn save(&self, s: &mut Settings) -> Result<(), String> {
+        s.nexus = self.build()?;
+        Ok(())
     }
 }
 
@@ -3011,13 +3077,21 @@ impl OptionsDialog {
             // i18n: Options → Connection: beside the Site rules... button: what it sets (a User-Agent, request headers, a number of connections, a proxy, each for the sites a rule names)
             "Connection settings by site",
         );
+        // Native Nexus CDN multi-edge routing: same row, right side of Site rules...
+        let nx_label = if self.s.nexus.enabled {
+            "Nexus edges... (ON)"
+        } else {
+            "Nexus edges..."
+        };
+        let nx_w = winui::button_width(&p, nx_label, 118.0).min(170.0);
+        let nx_x = 392.0 - nx_w;
         let (rect, cut) = winui::label_into(
             &p,
             o.x + 21.0 + w + 8.0,
             o.y + 452.0,
             about,
             LIGHT_TEXT(),
-            o.x + 404.0,
+            o.x + nx_x - 8.0,
             o.x + 21.0 + w + 8.0,
         );
         if cut {
@@ -3029,6 +3103,20 @@ impl OptionsDialog {
                 list: Default::default(),
                 editing: None,
             })));
+        }
+        if winui::button_light(
+            ui,
+            r(o, nx_x, 437.0, nx_w, 21.0),
+            nx_label,
+            ButtonKind::Normal,
+            false,
+        )
+        .on_hover_text(
+            "Native Nexus Mods multi-edge CDN routing (no proxy or Python script needed)",
+        )
+        .clicked()
+        {
+            self.sub = Some(Sub::Nexus(NexusEdit::from(&self.s)));
         }
     }
 
@@ -6630,6 +6718,31 @@ impl OptionsDialog {
                     Outcome::Closed => {}
                 }
             }
+            Sub::Nexus(mut e) => {
+                let out = window(
+                    ctx,
+                    "opt-nexus",
+                    "Nexus multi-edge settings",
+                    [
+                        440.0,
+                        344.0 + crate::app::phone::phone_buttons_extra(ctx, 1),
+                    ],
+                    false,
+                    LIGHT_BG(),
+                    |ui, o| nexus_dialog(ui, o, &mut e),
+                );
+                match out {
+                    Outcome::Open => self.sub = Some(Sub::Nexus(e)),
+                    Outcome::Done(()) => match e.save(&mut self.s) {
+                        Ok(()) => {}
+                        Err(msg) => {
+                            e.error = Some(msg);
+                            self.sub = Some(Sub::Nexus(e));
+                        }
+                    },
+                    Outcome::Closed => {}
+                }
+            }
             Sub::Account(mut e) => {
                 let out = window(
                     ctx,
@@ -7306,6 +7419,181 @@ fn display_dir(dir: &std::path::Path) -> String {
 }
 
 /// OK / Cancel at (x, y), OK only when `valid`.
+/// Connection → Nexus edges...: native multi-edge routing for files.nexus-cdn.com.
+fn nexus_dialog(ui: &mut Ui, o: Pos2, e: &mut NexusEdit) -> Outcome<()> {
+    let p = ui.painter().clone();
+    winui::checkbox_light(
+        ui,
+        o + vec2(16.0, 16.0),
+        &mut e.enabled,
+        "Enable native multi-edge routing for Nexus Mods",
+        true,
+    );
+    let on = e.enabled;
+    winui::checkbox_light(
+        ui,
+        o + vec2(16.0, 38.0),
+        &mut e.auto_discover,
+        "Auto-discover live CDN edges (DoH + regional DNS)",
+        on,
+    );
+
+    winui::text_right(&p, o.x + 148.0, o.y + 79.0, "Target host:", LIGHT_TEXT());
+    let host_r = winui::edit_light(ui, r(o, 156.0, 65.0, 268.0, 21.0), &mut e.host, on, false);
+    if host_r.changed() {
+        e.error = None;
+    }
+
+    winui::text_right(&p, o.x + 148.0, o.y + 106.0, "Connections:", LIGHT_TEXT());
+    let conns_r = winui::spin_box(
+        ui,
+        r(o, 156.0, 92.0, 80.0, 21.0),
+        &mut e.connections,
+        1,
+        u64::from(mdm_engine::download::MAX_CONNECTIONS_UNLOCKED),
+        on,
+        "nexus-conns",
+    );
+    if conns_r.changed() {
+        e.error = None;
+    }
+    text(&p, o.x + 244.0, o.y + 106.0, "(recommended: 64)", LIGHT_DISABLED());
+
+    winui::text_right(&p, o.x + 148.0, o.y + 133.0, "Refresh every:", LIGHT_TEXT());
+    let ref_r = winui::spin_box(
+        ui,
+        r(o, 156.0, 119.0, 80.0, 21.0),
+        &mut e.refresh_minutes,
+        0,
+        1440,
+        on && e.auto_discover,
+        "nexus-refresh",
+    );
+    if ref_r.changed() {
+        e.error = None;
+    }
+    text(&p, o.x + 244.0, o.y + 133.0, "min (0 = startup only)", LIGHT_DISABLED());
+
+    winui::text_right(&p, o.x + 148.0, o.y + 160.0, "Extra edge IPs:", LIGHT_TEXT());
+    let extra_r = winui::edit_light(
+        ui,
+        r(o, 156.0, 146.0, 268.0, 21.0),
+        &mut e.extra_ips,
+        on,
+        false,
+    );
+    if extra_r.changed() {
+        e.error = None;
+    }
+    text(
+        &p,
+        o.x + 156.0,
+        o.y + 180.0,
+        "Optional comma/space-separated IPv4 or IPv6 seeds",
+        LIGHT_DISABLED(),
+    );
+
+    winui::etched_h(&p, o.x + 16.0, o.y + 194.0, 408.0);
+
+    let probe_busy = e
+        .probe
+        .as_ref()
+        .is_some_and(|slot| slot.lock().unwrap().is_none());
+    let probe_btn = winui::button_light(
+        ui,
+        r(o, 16.0, 204.0, 130.0, 22.0),
+        if probe_busy { "Discovering..." } else { "Discover & Test" },
+        if probe_busy { ButtonKind::Disabled } else { ButtonKind::Normal },
+        false,
+    );
+    if probe_btn.clicked() && !probe_busy {
+        match e.build() {
+            Ok(mut cfg) => {
+                cfg.enabled = true;
+                let slot: NexusProbe = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let slot_bg = slot.clone();
+                e.probe = Some(slot);
+                e.error = None;
+                let ctx = ui.ctx().clone();
+                crate::launch::spawn("nexus: discover", move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build();
+                    let res = match rt {
+                        Ok(rt) => rt.block_on(
+                            mdm_engine::nexus::shared_pool().refresh(&cfg, &mdm_engine::Route::Any),
+                        ),
+                        Err(err) => Err(err.to_string()),
+                    };
+                    *slot_bg.lock().unwrap() = Some(res);
+                    ctx.request_repaint();
+                });
+            }
+            Err(msg) => e.error = Some(msg),
+        }
+    }
+
+    let pool_status = mdm_engine::nexus::shared_pool().status();
+    let status_line = if let Some(err) = &e.error {
+        (err.clone(), egui::Color32::from_rgb(0xC0, 0x20, 0x20))
+    } else if let Some(slot) = &e.probe {
+        match &*slot.lock().unwrap() {
+            None => ("Probing CDN edges via DoH + TCP:443...".to_owned(), LIGHT_DISABLED()),
+            Some(Ok(live)) => {
+                let best = live.first().map(|(_, r)| *r).unwrap_or(0);
+                (
+                    format!("Live edges: {} (fastest {} ms)", live.len(), best),
+                    egui::Color32::from_rgb(0x16, 0x7A, 0x36),
+                )
+            }
+            Some(Err(err)) => (err.clone(), egui::Color32::from_rgb(0xC0, 0x20, 0x20)),
+        }
+    } else {
+        (
+            format!("Pool ready: {} edge(s)", pool_status.edges.len()),
+            LIGHT_DISABLED(),
+        )
+    };
+    let (srect, scut) = winui::label_into(
+        &p,
+        o.x + 156.0,
+        o.y + 219.0,
+        &status_line.0,
+        status_line.1,
+        o.x + 424.0,
+        o.x + 156.0,
+    );
+    if scut {
+        winui::full_on_hover(ui, srect, "nexus-status", &status_line.0);
+    }
+
+    let edge_list = if pool_status.edges.is_empty() {
+        "No edges loaded.".to_owned()
+    } else {
+        pool_status
+            .edges
+            .iter()
+            .map(|ed| match ed.rtt_ms {
+                Some(ms) => format!("{} ({}ms)", ed.ip, ms),
+                None => format!("{}", ed.ip),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    winui::paragraph(
+        &p,
+        o.x + 16.0,
+        o.y + 244.0,
+        &edge_list,
+        LIGHT_DISABLED(),
+        o.x + 424.0,
+        14.0,
+    );
+
+    winui::etched_h(&p, o.x + 16.0, o.y + 298.0, 408.0);
+    ok_cancel(ui, o, 440.0 - 16.0 - 154.0, 308.0, true)
+}
+
 /// Connection → DNS → Settings...: how it's asked, its servers, the fallback, a test.
 fn dns_dialog(ui: &mut Ui, o: Pos2, e: &mut DnsEdit) -> Outcome<()> {
     use mdm_engine::dns::{Mode, Preset};
